@@ -2109,7 +2109,7 @@ def test_partial_k_descriptors_stress(monkeypatch, kernel, counter):
 
 # ---------------------------------------------------------------------------
 # BF16 wide tiles: 256 x 512 per CTA pair, each A tile shared by both 256-column halves. The API runs the wide kernel for
-# dense output, Tensor2D input and n % 512 == 0 at the default 2-CTA 256x256 tile when the dW has enough wide tiles
+# dense output, Tensor2D input and 16-byte-aligned dimensions at the default 2-CTA 256x256 tile when the dW has enough wide tiles
 # for the device (_wide_tiles_pay_off); its dW must be the stock kernel's byte for byte. The discrete output mode always
 # runs the stock kernel on the same inputs.
 # ---------------------------------------------------------------------------
@@ -2136,7 +2136,7 @@ def _min_wide_experts(m, n, clusters):
     """The fewest experts of dW (m, n) for which the API picks the wide kernel on `clusters` resident 2-CTA clusters."""
     from cudnn.gemm.cutedsl.grouped.wgrad._bf16_api import GroupedGemmWgradBf16API
 
-    per_expert = (m // 256) * (n // 512)
+    per_expert = ((m + 255) // 256) * ((n + 511) // 512)
     return -(-GroupedGemmWgradBf16API._WIDE_MIN_TILES_PER_CLUSTER * clusters // per_expert)
 
 
@@ -2178,7 +2178,7 @@ def test_bf16_wgrad_wide_rule_on_moe_shapes(name, m, n, experts, wide_gb200, wid
 
 
 @pytest.mark.L0
-@pytest.mark.parametrize("m, n", [(3072, 1024), (2048, 3072), (4096, 2048), (4096, 7168)])
+@pytest.mark.parametrize("m, n", [(3072, 1024), (2048, 3072), (4096, 2048), (4096, 7168), (1856, 2688), (2688, 1856), (264, 520)])
 @pytest.mark.parametrize("clusters", [1, 76, 106])
 def test_bf16_wgrad_wide_rule_boundary(m, n, clusters):
     """CPU only: the wide kernel from exactly _WIDE_MIN_TILES_PER_CLUSTER wide tiles per resident cluster."""
@@ -2211,7 +2211,8 @@ def test_bf16_wgrad_wide_selection(monkeypatch, rubin, counter):
 
     assert applies()
     assert not applies(experts - 1)
-    assert not applies(n=n - 512 + 256)  # n % 512 != 0
+    assert applies(n=n - 256)  # A partial final N tile still counts as one tile.
+    assert not applies(n=n - 1)  # A row must remain 16-byte aligned.
     assert not applies(output_mode="discrete")
     assert not applies(accumulate_on_output=True)
     assert not applies(input_order="tensor_ragged")
@@ -2297,6 +2298,9 @@ def test_bf16_wgrad_default_picks_wide_at_rule_boundary(monkeypatch, counter):
 WIDE_CASES = [
     pytest.param((256, 0, 1024, 256, 0, 512), 512, 1024, id="m512-n1024", marks=pytest.mark.L0),
     pytest.param((512, 0, 256, 2048, 0, 0, 768), 2048, 2048, id="m2048-n2048", marks=pytest.mark.L0),
+    pytest.param((256, 0, 1024), 1856, 2688, id="nano-dW1", marks=pytest.mark.L0),
+    pytest.param((256, 0, 1024), 2688, 1856, id="nano-dW2", marks=pytest.mark.L0),
+    pytest.param((256, 0, 1024), 264, 520, id="m264-n520-tail", marks=pytest.mark.L0),
     pytest.param((0, 0, 0), 1024, 512, id="all-empty", marks=pytest.mark.L1),
     pytest.param((1024, 256, 0, 512), 1024, 3072, id="m1024-n3072", marks=pytest.mark.L1),
 ]
@@ -2321,6 +2325,25 @@ def test_bf16_wgrad_wide_matches_stock(monkeypatch, groups, m, n, counter, major
     assert picked == [True, False]
     assert_bitwise({"wgrad": wide}, snapshot({"wgrad": stock}), "wide vs stock")
     assert_grouped_gemm_wgrad_bf16_close(wide, grouped_gemm_wgrad_bf16_reference(problem))
+    if m % 256 or n % 512:
+        from determinism_utils import assert_replays
+
+        assert_replays(lambda: {"wgrad": _bf16_wgrad_run(problem, "dense", counter=counter)})
+        # Keep expert 2's operands fixed while removing its neighbors and duplicating it.
+        begin, end = sum(groups[:2]), sum(groups[:3])
+        a = problem["logical_a"][:, begin:end]
+        b = problem["logical_b"][begin:end, :]
+        for copies in (1, 3):
+            aa = torch.cat([a] * copies, dim=1)
+            bb = torch.cat([b] * copies, dim=0)
+            isolated = {
+                "a": aa.contiguous() if majors[0] == "k" else aa.t().contiguous().t(),
+                "b": bb.t().contiguous().t() if majors[1] == "k" else bb.contiguous(),
+                "offsets": torch.tensor([(end - begin) * (i + 1) for i in range(copies)], dtype=torch.int32, device="cuda"),
+                "output": torch.empty((copies, m, n), dtype=wide.dtype, device="cuda"),
+            }
+            actual = _bf16_wgrad_run(isolated, "dense", counter=counter)
+            assert_bitwise({"wgrad": actual}, snapshot({"wgrad": wide[2:3].expand(copies, -1, -1)}), "wide tail expert invariance")
 
 
 @pytest.mark.L0

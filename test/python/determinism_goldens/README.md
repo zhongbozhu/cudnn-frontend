@@ -12287,3 +12287,23 @@ python -m pytest sdpa/frost/test_sdpa_bwd_thd_sm107.py -m L0 \
 python -m pytest sdpa/frost/test_sdpa_bwd_thd_fp8_sm107.py -m L0 -k "padded_origins or origins_rebind"
 python -m pytest sdpa/frost/test_sdpa_bwd_thd_mxfp8_sm107.py -m L0 -k "padded_origins or origins_rebind"
 ```
+
+### BF16 grouped wide-wgrad partial tiles — unverified, 2026-12-08
+
+`gemm/cutedsl/test_grouped_gemm_wgrad.py::test_bf16_wgrad_wide_matches_stock`
+adds 12 L0 cases: `(M, N)` = `(1856, 2688)`, `(2688, 1856)` and `(264, 520)`,
+CLC/counter scheduling, and MN/K-major operands. Each checks independent FP32
+reference numerics, stock-kernel bytes, eight replays with concurrent work,
+and fixed-expert bytes after removing neighbors or duplicating the expert.
+These are wgrad-only kernels; this change does not add forward or dgrad paths.
+
+GPU execution and pytest collection were not run: the source-preparation host
+has no configured Torch/cuDNN runtime. SM100, SM103 and SM107 remain unverified;
+there are no new golden hashes or measured pass/fail counts. Warm-stress
+coverage of these new dimensions also remains unverified. Planned command
+from `test/python` with this checkout installed:
+
+```bash
+CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m pytest \
+  gemm/cutedsl/test_grouped_gemm_wgrad.py -m L0 -k bf16_wgrad -q -rs
+```

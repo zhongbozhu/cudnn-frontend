@@ -74,6 +74,13 @@ tensors and global scales.
   In this mode only each input's unit-stride axis is meaningful; non-unit host
   strides are ignored when per-expert TMA descriptors are built.
 
+The BF16 wide-tile kernel on SM100/SM103/SM107 accepts positive output dimensions
+that are multiples of 8, including partial final 256-row and 512-column tiles.
+It is selected only for dense Tensor2D output, 16-bit dW, no output accumulation
+or streaming signal, and enough tiles for the device. Other configurations retain
+the stock kernel. The new partial-tile cases have not yet been GPU-validated;
+see [determinism coverage](../determinism.md).
+
 ### Output modes
 
 With `output_mode="dense"`, provide or let the wrapper allocate the contiguous

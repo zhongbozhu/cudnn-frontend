@@ -52,8 +52,8 @@ class MoEGroupedGemmWgradWideBF16Kernel:
 
     @staticmethod
     def can_implement(m: int, n: int) -> bool:
-        """dW (m, n) in whole 256-row M tiles and 512-column work units."""
-        return m > 0 and n > 0 and m % 256 == 0 and n % 512 == 0
+        """dW (m, n) with 16-byte rows for TMA; partial tiles zero-fill loads and clip stores."""
+        return m > 0 and n > 0 and m % 8 == 0 and n % 8 == 0
 
     def __init__(
         self,

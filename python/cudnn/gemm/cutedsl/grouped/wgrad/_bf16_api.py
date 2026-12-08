@@ -322,7 +322,7 @@ class GroupedGemmWgradBf16API(APIBase):
     def _wide_tiles_pay_off(cls, m: int, n: int, expert_cnt: int, max_active_clusters: int) -> bool:
         """Whether a dW of expert_cnt x (m, n) has enough 256 x 512 tiles for the wide kernel on max_active_clusters
         resident 2-CTA clusters. The rule uses only the static shape: the tokens per expert are device data."""
-        wide_tiles = expert_cnt * (m // 256) * (n // 512)
+        wide_tiles = expert_cnt * ((m + 255) // 256) * ((n + 511) // 512)
         return max_active_clusters > 0 and wide_tiles >= cls._WIDE_MIN_TILES_PER_CLUSTER * max_active_clusters
 
     def _max_active_clusters(self) -> int:
@@ -332,7 +332,7 @@ class GroupedGemmWgradBf16API(APIBase):
 
     def _wide_applies(self) -> bool:
         """Whether the wide kernel replaces the stock one: at the default 2-CTA 256x256 tile on SM100/SM103/SM107 for
-        dense output, Tensor2D input, no accumulation, no streaming signal, 16-bit dW, n % 512 == 0 and enough wide tiles for the device."""
+        dense output, Tensor2D input, no accumulation, no streaming signal, 16-bit dW, 16-byte-aligned dimensions and enough wide tiles for the device."""
         m, n = self.wgrad_shape
         return (
             self._use_wide_tiles
